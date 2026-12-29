@@ -47,7 +47,17 @@ def weather():
             snow6, snow12 = max(snow6, totals[6]), max(snow12, totals[12])
             lines.append(f"{name}: {totals[6]:.1f} in next 6h, {totals[12]:.1f} in next 12h")
         except Exception as e:
-            errors.append(f"Forecast {name}: {e}")
+            try:
+                hourly = get("https://api.open-meteo.com/v1/forecast?"
+                             f"latitude={lat}&longitude={lon}&hourly=snowfall"
+                             "&forecast_hours=12&precipitation_unit=inch").json()["hourly"]["snowfall"]
+                if len(hourly) < 12 or None in hourly:
+                    raise ValueError("incomplete data")
+                six, twelve = sum(hourly[:6]), sum(hourly[:12])
+                snow6, snow12 = max(snow6, six), max(snow12, twelve)
+                lines.append(f"{name}: {six:.1f} in next 6h, {twelve:.1f} in next 12h (backup: Open-Meteo)")
+            except Exception as e2:
+                errors.append(f"Forecast {name}: {e} / backup: {e2}")
         try:
             for f in get(f"https://api.weather.gov/alerts/active?point={lat},{lon}").json()["features"]:
                 p = f["properties"]
@@ -145,6 +155,11 @@ def main():
                 ("CHAIN CONTROLS", chain_lines or ["none returned"]), ("CAMERAS", cam_lines),
                 ("PROBLEMS", errors or ["none"])]
     body = f"{verdict}\nChecked {NOW.astimezone(PT):%a %b %d %I:%M %p} PT\n"
+    warned = sorted({e for e, _, _ in alerts})
+    failed = any(x.startswith("Alerts") for x in errors)
+    snow = f"up to {snow6:.1f} in (6h), {snow12:.1f} in (12h)" if w_lines else "UNAVAILABLE"
+    body += (f"\nSUMMARY\nNew snow: {snow}\n"
+             f"Warnings: {', '.join(warned) or ('UNAVAILABLE - check weather.gov' if failed else 'none returned')}\n")
     for title, lines in sections:
         body += f"\n{title}\n" + "\n".join(lines or ["no data"]) + "\n"
     body += ("\nThis does NOT detect full road closures. Before driving, check "
