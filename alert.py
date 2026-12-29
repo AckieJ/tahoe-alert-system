@@ -7,7 +7,7 @@ import requests
 
 PT = ZoneInfo("America/Los_Angeles")
 NOW = datetime.now(timezone.utc)
-UA = {"User-Agent": "tahoe-alert (" + os.getenv("GMAIL_USER", "personal project") + ")"}
+UA = {"User-Agent": "(tahoe-alert, " + os.getenv("GMAIL_USER", "personal project").strip() + ")"}
 BUSY = 12          # vehicles in one snapshot; tune after watching a few days
 CAMS_PER_ROAD = 4
 ROADS = {"I-80": (-121.00, -120.10), "US-50": (-120.75, -119.98)}  # west/east longitude
@@ -56,23 +56,36 @@ def weather():
             errors.append(f"Alerts {name}: {e}")
     return lines, alerts, snow6, snow12
 
+CODES = {
+    "R-1": "chains or snow tires required; 4WD/AWD exempt",
+    "R-2": "chains required unless 4WD/AWD with snow tires on all 4 wheels (still carry chains)",
+    "R-3": "chains required on ALL vehicles, no exceptions",
+    "ESC": "CHP is escorting traffic",
+    "HT": "all traffic is being held at the checkpoint",
+    "RC": "road closed",
+}
+TRUCK_ONLY = ("R-1 MODIFIED", "R-1M", "MIN", "MAX", "TH", "TS", "TTA", "TTS", "TTSD")
+
 def chains():
-    active, level = [], 0
+    found, level = {}, 0
     try:
         rows = get(FEED.format("cc", "cc")).json()["data"]
         matched = [r["cc"] for r in rows if r["cc"]["location"]["route"] in ROADS]
         if not matched:
             raise ValueError("no I-80/US-50 records")
         for c in matched:
-            status = c["statusData"]["status"]
-            if str(c.get("inService")).lower() != "true" or status in ("R-0", ""):
+            status = c["statusData"]["status"].strip()
+            if str(c.get("inService")).lower() != "true" or status in ("R-0", "") or status.upper() in TRUCK_ONLY:
                 continue
-            level = max(level, int(status[2]) if status[:2] == "R-" and status[2:3].isdigit() else 1)
+            level = max(level, {"R-1": 1, "R-2": 2, "R-3": 3, "HT": 3, "RC": 3}.get(status, 1))
             loc = c["location"]
-            active.append(f"{loc['route']} {loc['locationName']}: {status}")
+            found.setdefault((loc["route"], status), {})[loc["locationName"]] = True
     except Exception as e:
         errors.append(f"Chain control: {e}")
-    return active, level
+        return ["UNAVAILABLE - check QuickMap"], 0
+    lines = [f"{road} {code} = {CODES.get(code, 'see QuickMap')}\n  at: {', '.join(places)}"
+             for (road, code), places in sorted(found.items(), reverse=True)]
+    return lines, level
 
 def cameras():
     lines, images = [], []
@@ -128,7 +141,7 @@ def main():
     verdict = urgency(alerts, snow6, snow12, level)
     alert_lines = sorted({f"{e} at {n}, starts {t.astimezone(PT):%a %I:%M %p}" if t else f"{e} at {n}"
                           for e, t, n in alerts})
-    sections = [("WEATHER ALERTS", alert_lines or ["none returned"]), ("SNOW FORECAST", w_lines),
+    sections = [("WEATHER ALERTS", alert_lines or (["UNAVAILABLE"] if any(x.startswith("Alerts") for x in errors) else ["none returned"])), ("SNOW FORECAST", w_lines),
                 ("CHAIN CONTROLS", chain_lines or ["none returned"]), ("CAMERAS", cam_lines),
                 ("PROBLEMS", errors or ["none"])]
     body = f"{verdict}\nChecked {NOW.astimezone(PT):%a %b %d %I:%M %p} PT\n"
